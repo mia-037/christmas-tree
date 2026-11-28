@@ -571,12 +571,14 @@
   function fadeIn() {
     bgm.volume = 0;
     const t0 = performance.now();
-    const step = (now) => {
-      const k = Math.min(1, (now - t0) / 1800);
+    const timer = setInterval(() => {
+      const k = Math.min(1, (performance.now() - t0) / 1600);
       bgm.volume = TARGET * k;
-      if (k < 1 && !bgm.paused) requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
+      if (k >= 1 || bgm.paused) {
+        bgm.volume = TARGET;
+        clearInterval(timer);
+      }
+    }, 60);
   }
 
   function play() {
