@@ -567,6 +567,7 @@
   const bgm = document.getElementById("bgm");
   const btn = document.getElementById("sound");
   const TARGET = 0.55;
+  let muted = false;   // user turned it off on purpose
 
   function fadeIn() {
     bgm.volume = 0;
@@ -588,7 +589,6 @@
       p.then(fadeIn).catch(() => {
         btn.classList.remove("on");
         btn.setAttribute("aria-pressed", "false");
-        btn.setAttribute("aria-label", "Play Christmas music");
       });
     } else {
       fadeIn();
@@ -604,17 +604,22 @@
   bgm.addEventListener("play", () => sync(true));
   bgm.addEventListener("pause", () => sync(false));
 
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    if (bgm.paused) play(); else bgm.pause();
+  btn.addEventListener("click", () => {
+    if (bgm.paused) {
+      muted = false;
+      play();
+    } else {
+      muted = true;
+      bgm.pause();
+    }
   });
 
-  // Try to start softly on load; browsers may require a gesture first.
+  // Soft start on load; browsers usually need one gesture first.
   play();
 
   const resume = (e) => {
-    if (e && e.target === btn) return;
-    if (!bgm.paused) return;
+    if (e && e.target && (e.target === btn || btn.contains(e.target))) return;
+    if (muted || !bgm.paused) return;
     play();
   };
   window.addEventListener("pointerdown", resume);
