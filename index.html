@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Merry Christmas · christmas-tree v17.6</title>
+<meta name="description" content="An interactive 3D Christmas tree built with pure HTML, CSS and Canvas — no libraries, no assets." />
+<style>
+  :root{ --deep:#04070f; }
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; margin:0; background:var(--deep); overflow:hidden; }
+  body{ font-family:"Georgia","Times New Roman",serif; color:#fff; -webkit-tap-highlight-color:transparent; }
+  #scene{ position:fixed; inset:0; width:100%; height:100%; display:block; }
+
+  .vignette{
+    position:fixed; inset:0; pointer-events:none;
+    background:
+      radial-gradient(120% 90% at 50% 38%, rgba(10,26,52,.08) 0%, rgba(3,6,14,.52) 58%, rgba(2,4,10,.94) 100%),
+      linear-gradient(180deg, rgba(0,0,0,.26), transparent 22%);
+  }
+
+  .overlay{ position:fixed; left:0; right:0; bottom:clamp(16px,6vh,64px); text-align:center; pointer-events:none; padding:0 20px; }
+  .overlay h1{
+    margin:0; font-weight:400; font-size:clamp(26px,5vw,56px);
+    letter-spacing:.18em; text-transform:uppercase;
+    background:linear-gradient(180deg,#fffdf6,#ffd479 55%,#f2a93b);
+    -webkit-background-clip:text; background-clip:text;
+    -webkit-text-fill-color:transparent; color:transparent;
+    filter:drop-shadow(0 0 26px rgba(255,190,90,.35));
+    opacity:0; transform:translateY(14px);
+    animation:rise 1.5s .9s ease-out forwards;
+  }
+  .overlay .sub{
+    margin:14px auto 0; max-width:30em;
+    font-size:clamp(10px,1.5vw,13px); letter-spacing:.26em; text-transform:uppercase;
+    color:rgba(226,236,255,.6);
+    opacity:0; animation:rise 1.4s 1.5s ease-out forwards;
+  }
+  .overlay .hint{
+    margin-top:20px; font-size:11px; letter-spacing:.22em; text-transform:uppercase;
+    color:rgba(200,215,240,.32);
+    opacity:0; animation:rise 1.2s 2.4s ease-out forwards;
+  }
+  @keyframes rise{ to{ opacity:1; transform:translateY(0); } }
+
+  .badge{
+    position:fixed; top:18px; left:50%; transform:translateX(-50%);
+    display:flex; align-items:center; gap:9px;
+    padding:7px 15px 7px 12px; border-radius:999px;
+    font-family:ui-monospace,"SFMono-Regular",Menlo,monospace;
+    font-size:11px; letter-spacing:.08em; color:rgba(235,242,255,.72);
+    background:rgba(255,255,255,.045); border:1px solid rgba(255,255,255,.12);
+    backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px);
+    opacity:0; animation:rise 1.2s .5s ease-out forwards; z-index:3;
+  }
+  .badge i{ width:6px; height:6px; border-radius:50%; background:#6ee7a0; box-shadow:0 0 10px #6ee7a0; }
+  @media (max-width:520px){
+    .overlay h1{ letter-spacing:.12em; }
+    .overlay .sub{ letter-spacing:.14em; }
+  }
+  @media (prefers-reduced-motion:reduce){
+    .overlay h1,.overlay .sub,.overlay .hint,.badge{ animation:none; opacity:1; transform:none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="scene" role="img" aria-label="An animated Christmas tree with glowing lights"></canvas>
+<div class="vignette"></div>
+<div class="badge"><i></i>christmas-tree · v17.6</div>
+
+<div class="overlay">
+  <h1>Merry Christmas</h1>
+  <p class="sub">A tree of a thousand lights, turning quietly for you</p>
+  <p class="hint">Tap anywhere to scatter starlight</p>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("scene");
+  const ctx = canvas.getContext("2d");
+
+  /* ---------- viewport ---------- */
+  let W = 0, H = 0, DPR = 1;
+  let cx = 0, cy = 0;      // projection origin, in CSS pixels
+  let unit = 1;            // world unit -> pixel factor
+  let lastTime = performance.now();
+
+  /* ---------- world constants ---------- */
+  const TREE_H = 520;      // cone height
+  const TREE_R = 205;      // cone base radius
+  const BASE_Y = 250;      // y of the cone base (world, y grows downward)
+  const TOP_Y = BASE_Y - TREE_H;
+  const FOCAL = 1150;
+  const CAMERA_Z = 1350;
+
+  const COLORS = ["#ff5d73", "#ffd166", "#8df2b3", "#69d2ff", "#c99bff", "#ff9d5c", "#fff3c4"];
+
+  const rand = (a, b) => a + Math.random() * (b - a);
+  const hexA = (hex, a) => {
+    const h = hex.slice(1);
+    return `rgba(${parseInt(h.slice(0,2),16)},${parseInt(h.slice(2,4),16)},${parseInt(h.slice(4,6),16)},${a})`;
+  };
+
+  /* ---------- glow sprite cache ---------- */
+  const sprites = new Map();
+  function glow(color, rgb) {
+    const key = color + "|" + rgb;
+    if (sprites.has(key)) return sprites.get(key);
+    const size = rgb;
+    const c = document.createElement("canvas");
+    c.width = c.height = size * 2;
+    const g = c.getContext("2d");
+    const grad = g.createRadialGradient(size, size, 0, size, size, size);
+    grad.addColorStop(0, "#ffffff");
+    grad.addColorStop(0.12, color);
+    grad.addColorStop(0.4, hexA(color, 0.35));
+    grad.addColorStop(1, hexA(color, 0));
+    g.fillStyle = grad;
+    g.fillRect(0, 0, size * 2, size * 2);
+    sprites.set(key, c);
+    return c;
+  }
+
+  /* ---------- particles ---------- */
+  const needles = [];
+  for (let i = 0; i < 2200; i++) {
+    const t = Math.pow(Math.random(), 0.7);                 // 0 bottom .. 1 top
+    const radius = TREE_R * (1 - t) * (0.8 + Math.random() * 0.28);
+    const angle = Math.random() * Math.PI * 2;
+    needles.push({
+      x: Math.cos(angle) * radius,
+      z: Math.sin(angle) * radius,
+      y: BASE_Y - t * TREE_H + rand(-8, 8),
+      size: rand(0.6, 1.8),
+      tone: rand(0, 1)
+    });
+  }
+
+  const bulbs = [];
+  const STRANDS = 5, PER_STRAND = 58;
+  for (let s = 0; s < STRANDS; s++) {
+    for (let i = 0; i < PER_STRAND; i++) {
+      const t = (i + 0.5) / PER_STRAND;
+      const angle = t * 3.1 * Math.PI * 2 + (s / STRANDS) * Math.PI * 2;
+      const radius = TREE_R * (1 - t) * 0.97;
+      bulbs.push({
+        x: Math.cos(angle) * radius,
+        z: Math.sin(angle) * radius,
+        y: BASE_Y - t * TREE_H,
+        color: COLORS[(s * 3 + i) % COLORS.length],
+        phase: Math.random() * Math.PI * 2,
+        speed: rand(1.0, 2.1),
+        size: rand(2.2, 3.8)
+      });
+    }
+  }
+
+  const embers = [];
+  for (let i = 0; i < 130; i++) {
+    const t = Math.random();
+    const radius = TREE_R * (1 - t) * Math.random() * 0.72;
+    const angle = Math.random() * Math.PI * 2;
+    embers.push({
+      x: Math.cos(angle) * radius,
+      z: Math.sin(angle) * radius,
+      y: BASE_Y - t * TREE_H,
+      phase: Math.random() * Math.PI * 2,
+      speed: rand(0.5, 1.3)
+    });
+  }
+
+  const stars = Array.from({ length: 150 }, () => ({
+    x: Math.random(), y: Math.random() * 0.7,
+    r: rand(0.4, 1.4), a: rand(0.15, 0.75),
+    tw: rand(0.8, 2.4), phase: Math.random() * Math.PI * 2
+  }));
+
+  let snow = [];
+  function buildSnow() {
+    const count = Math.min(150, Math.round(W / 9));
+    snow = Array.from({ length: count }, () => ({
+      x: Math.random() * W, y: Math.random() * H,
+      depth: rand(0.35, 1), r: rand(0.6, 2.2),
+      vx: rand(-0.2, 0.2), vy: rand(0.25, 1.0),
+      sway: rand(0.4, 1.4), phase: Math.random() * Math.PI * 2
+    }));
+  }
+
+  const bursts = [];
+
+  /* ---------- projection ---------- */
+  const out = { x: 0, y: 0, s: 1 };
+  function project(x, y, z, rot) {
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    const rx = x * cr - z * sr;
+    const rz = x * sr + z * cr;
+    const s = FOCAL / (CAMERA_Z + rz);
+    out.x = cx + rx * s * unit;
+    out.y = cy + y * s * unit;
+    out.s = s * unit;
+    return out;
+  }
+
+  /* ---------- resize ---------- */
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    canvas.width = Math.floor(W * DPR);
+    canvas.height = Math.floor(H * DPR);
+    canvas.style.width = W + "px";
+    canvas.style.height = H + "px";
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    const fitByHeight = (H * 0.56) / TREE_H;
+    const fitByWidth = (W * 0.82) / (TREE_R * 2);
+    unit = Math.min(fitByHeight, fitByWidth);
+
+    cx = W / 2;
+    cy = H * 0.43 - ((TOP_Y + BASE_Y) / 2) * unit;
+    buildSnow();
+  }
+
+  /* ---------- ground halo (static sprite) ---------- */
+  let halo = null;
+  function buildHalo() {
+    const w = 640, h = 300;
+    const c = document.createElement("canvas");
+    c.width = w; c.height = h;
+    const g = c.getContext("2d");
+    const grad = g.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, h / 2);
+    grad.addColorStop(0, "rgba(120,195,255,.22)");
+    grad.addColorStop(0.45, "rgba(70,140,220,.09)");
+    grad.addColorStop(1, "rgba(40,90,160,0)");
+    g.translate(w / 2, h / 2);
+    g.scale(1, h / w);
+    g.translate(-w / 2, -h / 2);
+    g.fillStyle = grad;
+    g.beginPath();
+    g.arc(w / 2, h / 2, w / 2 * 0.98, 0, Math.PI * 2);
+    g.fill();
+    halo = c;
+  }
+
+  /* ---------- layers ---------- */
+  const bg = () => {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, "#050a16");
+    grad.addColorStop(0.45, "#071226");
+    grad.addColorStop(1, "#02040a");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    for (const s of stars) {
+      const tw = 0.5 + 0.5 * Math.sin(t * s.tw + s.phase);
+      ctx.fillStyle = `rgba(200,225,255,${s.a * (0.3 + 0.7 * tw)})`;
+      ctx.beginPath();
+      ctx.arc(s.x * W, s.y * H, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    const wash = ctx.createRadialGradient(W / 2, H * 0.1, 0, W / 2, H * 0.1, Math.max(W, H) * 0.8);
+    wash.addColorStop(0, "rgba(28,74,140,.16)");
+    wash.addColorStop(0.5, "rgba(16,44,90,.06)");
+    wash.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = wash;
+    ctx.fillRect(0, 0, W, H);
+  };
+
+  const ground = () => {
+    if (!halo) buildHalo();
+    const gw = 640 * unit * 1.7;
+    const gh = gw * (halo.height / halo.width);
+    const gy = cy + BASE_Y * unit;
+    ctx.drawImage(halo, W / 2 - gw / 2, gy - gh * 0.52, gw, gh);
+  };
+
+  const trunk = () => {
+    const w = 20 * unit, h = 54 * unit;
+    const x = W / 2;
+    const bottom = cy + (BASE_Y + 26) * unit;
+
+    ctx.beginPath();
+    ctx.moveTo(x - w / 2, bottom);
+    ctx.lineTo(x - w * 0.34, bottom - h * 0.35);
+    ctx.lineTo(x - w * 0.44, bottom - h);
+    ctx.lineTo(x + w * 0.44, bottom - h);
+    ctx.lineTo(x + w * 0.34, bottom - h * 0.35);
+    ctx.lineTo(x + w / 2, bottom);
+    ctx.closePath();
+
+    const grad = ctx.createLinearGradient(x - w / 2, 0, x + w / 2, 0);
+    grad.addColorStop(0, "#2a1a10");
+    grad.addColorStop(0.35, "#6b4527");
+    grad.addColorStop(0.6, "#8a5c34");
+    grad.addColorStop(1, "#2f1d10");
+    ctx.fillStyle = grad;
+    ctx.fill();
+  };
+
+  const garlandGlow = () => {
+    ctx.globalCompositeOperation = "lighter";
+    for (const e of embers) {
+      project(e.x, e.y, e.z, rot);
+      const pulse = 0.5 + 0.5 * Math.sin(t * e.speed + e.phase);
+      ctx.globalAlpha = 0.10 + pulse * 0.16;
+      ctx.fillStyle = "#ffcf87";
+      ctx.beginPath();
+      ctx.arc(out.x, out.y, Math.max(0.5, out.s * 1.6), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+  };
+
+  const foliage = () => {
+    const pts = [];
+    for (const n of needles) {
+      project(n.x, n.y, n.z, rot);
+      pts.push({ x: out.x, y: out.y, s: out.s, n });
+    }
+    pts.sort((a, b) => a.s - b.s);
+    for (const p of pts) {
+      const depth = Math.min(1, Math.max(0, (p.s - 0.55) * 1.6));
+      const tone = p.n.tone;
+      ctx.fillStyle = `rgba(${22 + tone * 22},${74 + tone * 78},${50 + tone * 46},${0.62 + depth * 0.34})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(0.5, p.n.size * p.s * 1.1), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  const lights = () => {
+    const pts = [];
+    for (const b of bulbs) {
+      project(b.x, b.y, b.z, rot);
+      pts.push({ x: out.x, y: out.y, s: out.s, b });
+    }
+    pts.sort((a, b) => a.s - b.s);
+
+    ctx.globalCompositeOperation = "lighter";
+    for (const p of pts) {
+      const b = p.b;
+      const pulse = 0.5 + 0.5 * Math.sin(t * b.speed + b.phase);
+      const depth = Math.min(1, Math.max(0, (p.s - 0.5) * 1.7));
+      const size = b.size * p.s * (1.6 + pulse * 1.2);
+      ctx.globalAlpha = (0.34 + pulse * 0.5) * (0.5 + depth * 0.5);
+      ctx.drawImage(glow(b.color, 32), p.x - size * 2.3, p.y - size * 2.3, size * 4.6, size * 4.6);
+      ctx.globalAlpha = 1;
+
+      ctx.fillStyle = hexA(b.color, 0.92);
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, Math.max(0.7, b.size * p.s * 0.34), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalCompositeOperation = "source-over";
+  };
+
+  const star = () => {
+    project(0, TOP_Y - 14, 0, 0); // star sits on the axis, unaffected by rotation
+    const x = cx, y = cy + (TOP_Y - 14) * (FOCAL / CAMERA_Z) * unit;
+    const size = Math.max(9, 18 * unit);
+    const pulse = 0.5 + 0.5 * Math.sin(t * 2.0);
+
+    ctx.globalCompositeOperation = "lighter";
+    const hg = ctx.createRadialGradient(x, y, 0, x, y, size * 4.2);
+    hg.addColorStop(0, `rgba(255,245,205,${0.34 + pulse * 0.2})`);
+    hg.addColorStop(0.2, "rgba(255,208,115,.16)");
+    hg.addColorStop(0.55, "rgba(255,170,60,.06)");
+    hg.addColorStop(1, "rgba(255,150,40,0)");
+    ctx.fillStyle = hg;
+    ctx.beginPath();
+    ctx.arc(x, y, size * 4.2, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalAlpha = 0.3 + pulse * 0.35;
+    for (let i = 0; i < 4; i++) {
+      ctx.rotate(Math.PI / 2);
+      const ray = ctx.createLinearGradient(0, 0, 0, -size * 4.5);
+      ray.addColorStop(0, "rgba(255,238,190,.55)");
+      ray.addColorStop(1, "rgba(255,200,110,0)");
+      ctx.fillStyle = ray;
+      ctx.beginPath();
+      ctx.moveTo(-size * 0.12, 0);
+      ctx.lineTo(size * 0.12, 0);
+      ctx.lineTo(0, -size * 4.5 * (0.85 + Math.sin(t * 2 + i) * 0.1));
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.globalAlpha = 1;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(t * 0.14);
+    ctx.beginPath();
+    for (let i = 0; i < 10; i++) {
+      const r = i % 2 === 0 ? size * 1.75 : size * 0.72;
+      const a = (Math.PI / 5) * i - Math.PI / 2;
+      const px = Math.cos(a) * r, py = Math.sin(a) * r;
+      i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    const sg = ctx.createRadialGradient(0, 0, 0, 0, 0, size * 1.75);
+    sg.addColorStop(0, "rgba(255,255,248,.95)");
+    sg.addColorStop(0.5, "rgba(255,226,155,.85)");
+    sg.addColorStop(1, `rgba(255,190,80,${0.4 + pulse * 0.3})`);
+    ctx.fillStyle = sg;
+    ctx.shadowColor = "rgba(255,210,120,.85)";
+    ctx.shadowBlur = size * 2.2;
+    ctx.fill();
+    ctx.restore();
+    ctx.globalCompositeOperation = "source-over";
+  };
+
+  const flakes = (dt) => {
+    for (const f of snow) {
+      f.phase += dt * 0.6;
+      f.y += f.vy * (0.4 + f.depth) * dt * 21;
+      f.x += (f.vx + Math.sin(f.phase) * 0.4 * f.sway) * dt * 21;
+      if (f.y > H + 8) { f.y = -8; f.x = Math.random() * W; }
+      if (f.x < -8) f.x = W + 8;
+      if (f.x > W + 8) f.x = -8;
+
+      ctx.fillStyle = `rgba(235,244,255,${0.14 + f.depth * 0.5})`;
+      ctx.beginPath();
+      ctx.arc(f.x, f.y, f.r * (0.6 + f.depth * 0.7), 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+
+  const sparks = (dt) => {
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const b = bursts[i];
+      b.life -= dt;
+      if (b.life <= 0) { bursts.splice(i, 1); continue; }
+      const k = 1 - b.life / b.max;
+      ctx.globalCompositeOperation = "lighter";
+      for (const p of b.parts) {
+        const x = b.x + p.vx * k * 240;
+        const y = b.y + p.vy * k * 240 + 55 * k * k;
+        ctx.globalAlpha = Math.max(0, 1 - k) * 0.85;
+        ctx.fillStyle = b.color;
+        ctx.beginPath();
+        ctx.arc(x, y, p.r * (1 - k * 0.55), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+    }
+  };
+
+  /* ---------- loop ---------- */
+  let t = 0;
+  let rot = 0;
+  let spin = 0, spinTarget = 0;
+
+  function frame(now) {
+    const dt = Math.min(0.05, (now - lastTime) / 1000);
+    lastTime = now;
+    t += dt;
+    spin += (spinTarget - spin) * 0.08;
+    rot += dt * 0.3 + spin * dt;
+
+    ctx.clearRect(0, 0, W, H);
+    bg();
+    ground();
+    trunk();
+    garlandGlow();
+    foliage();
+    lights();
+    star();
+    flakes(dt);
+    sparks(dt);
+
+    requestAnimationFrame(frame);
+  }
+
+  /* ---------- interaction ---------- */
+  window.addEventListener("pointermove", (e) => {
+    spinTarget = (e.clientX / W - 0.5) * 1.2;
+  });
+  window.addEventListener("pointerdown", (e) => {
+    if (e.target !== canvas) return;
+    const parts = [];
+    for (let i = 0; i < 24; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = rand(0.15, 0.65);
+      parts.push({ vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 0.12, r: rand(0.8, 2.4) });
+    }
+    bursts.push({
+      x: e.clientX, y: e.clientY, parts, life: 1.5, max: 1.5,
+      color: COLORS[Math.floor(Math.random() * COLORS.length)]
+    });
+  });
+  window.addEventListener("resize", resize);
+
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
