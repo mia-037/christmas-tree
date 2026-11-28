@@ -11,7 +11,7 @@ An interactive 3D Christmas tree rendered on a 2D canvas — no libraries, no im
 - **Star topper** — a five-point star with a pulsing halo, four rotating rays, and a slow spin.
 - **Snow, stars, ground halo** — depth-layered snowflakes, twinkling background stars, and a soft light pool at the base of the trunk.
 - **Interaction** — move the pointer to nudge the rotation speed; tap or click anywhere to scatter a burst of coloured starlight.
-- **Music** — a 45-second original Christmas instrumental (`christmas-music.m4a`) loops softly, starting on the first tap or click, with a sound toggle in the top-right corner.
+- **Music** — a 45-second original dreamy lo-fi instrumental (`christmas-music.m4a`) loops softly, starting on the first tap or click, with a sound toggle in the top-right corner.
 
 ## Files
 
